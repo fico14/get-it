@@ -98,6 +98,10 @@ struct list_head *parse_home(int fd, long size) {
 		return NULL;
 	}
 
+	/*
+	 * TODO: see if we can mmap() home.html so that we don't need to
+	 * read the whole file and allocate memory by ourselves
+	 */
 	ret = read(fd, content, size);
 	if (ret == -1) {
 		printf("Error during file reading. Home size = %ld, ret = -%m",

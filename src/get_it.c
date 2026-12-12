@@ -23,10 +23,14 @@
 		"**************** get_it, Telesport Cracker v2.1 ******************\n"\
 		"******************************************************************\n"
 
+struct article_proc {
+	char filename[20];
+	int fd;
+	pid_t pid;
+};
+
+static struct article_proc articles[MAX_NUM_TABS] = { 0 };
 static int home_fd;
-static char articles[MAX_NUM_TABS][20];
-static int fd[MAX_NUM_TABS] = {0};
-static int pids[MAX_NUM_TABS] = {0};
 static int n_procs = 0;
 static CURL *curl;
 
@@ -36,9 +40,9 @@ void sighandler(int signal)
 
 	curl_easy_cleanup(curl);
 
-	for(int i = 0; i < n_procs; i++) {
-		kill(pids[i], SIGKILL);
-		remove(articles[i]);
+	for (int i = 0; i < n_procs; i++) {
+		kill(articles[i].pid, SIGKILL);
+		remove(articles[i].filename);
 	}
 
 	exit(0);
@@ -96,25 +100,26 @@ static size_t write_home(void *ptr, size_t sz, size_t nmemb)
 	return write(home_fd, ptr, buff_size);
 }
 
-static size_t writefunc(void *ptr, size_t size, size_t nmemb)
+static size_t write_article(void *ptr, size_t size, size_t nmemb)
 {
 	int buff_size = size * nmemb;
-	return write(fd[n_procs], ptr, buff_size);
+	return write(articles[n_procs].fd, ptr, buff_size);
 }
 
 int main(int argc, char **argv)
 {
-	CURLcode res;
+	struct list_head *list = NULL;
+	struct sigaction sa;
+	uint32_t article_num = 0;
 	char cmd[80] = {0};
+	char input[INPUT_LEN] = {0};
 	char *url = NULL;
 	char *home = "home.html";
 	pid_t pid;
 	int size = 0;
-	uint32_t article_num = 0;
-	char input[INPUT_LEN] = {0};
+	int fd;
 	int ret = 0;
-	struct list_head *list = NULL;
-	struct sigaction sa;
+	CURLcode res;
 
 	(void) argc;
 	(void) argv;
@@ -215,39 +220,53 @@ int main(int argc, char **argv)
 			continue;
 		}
 
-		sprintf(articles[n_procs], "%d.html", n_procs);
-		fd[n_procs] = open(articles[n_procs],
+		sprintf(articles[n_procs].filename, "%d.html", n_procs);
+
+		fd = open(articles[n_procs].filename,
 				   O_CREAT | O_RDWR | O_APPEND, 0644);
-		if (fd[n_procs] == -1) {
+		if (fd == -1) {
 			printf("Could not create file, err = -%m\n");
 			goto exit;
 		}
 
+		/*
+		 * TODO: see if we can somehow not need to keep track of fd
+		 * in the article struct as it is only needed for curl write
+		 * callback
+		 */
+		articles[n_procs].fd = fd;
+
 		curl_easy_setopt(curl, CURLOPT_URL, url);
-		curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, writefunc);
+		curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, write_article);
 
 		res = curl_easy_perform(curl);
 		if (res) {
 			printf("Invalid URL ...\n");
-			close(fd[n_procs]);
+			close(articles[n_procs].fd);
 			continue;
 		}
 
 		/*
 		 * Close when we're done with writing ...
 		 */
-		close(fd[n_procs]);
+		close(articles[n_procs].fd);
 
 		pid = fork();
 		switch(pid) {
-			case -1:   // fork failed
+			case -1:
+				/*
+				 * Fork failed
+				 */
 				printf("fork() failed, -%m\n");
 				break;
 
-			case 0:    // child process
+			case 0:
+				/*
+				 * Child process
+				 */
 				memset(cmd, 0, 80);
 				sprintf(cmd, "xdg-open %s > /dev/null 2>&1",
-						articles[n_procs]);
+						articles[n_procs].filename);
 				system(cmd);
 				exit(0);
 				break;
@@ -256,7 +275,7 @@ int main(int argc, char **argv)
 #ifdef DEBUG
 				printf("child PID: %d\n", pid);
 #endif
-				pids[n_procs++] = pid;
+				articles[n_procs++].pid = pid;
 				break;
 		}
 
@@ -270,11 +289,11 @@ exit:
 	printf("Exiting ...\n");
 
 	curl_easy_cleanup(curl);
-	for(int i = 0; i < n_procs; i++) {
-		kill(pids[i], SIGKILL);
-		remove(articles[i]);
+	for (int i = 0; i < n_procs; i++) {
+		kill(articles[i].pid, SIGKILL);
+		remove(articles[i].filename);
 #ifdef DEBUG
-		printf("Deleted %s\n", articles[i]);
+		printf("Deleted %s\n", articles[i].filename);
 #endif
 	}
 
