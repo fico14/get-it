@@ -17,38 +17,61 @@
 #define URL_LENGTH 	200
 #define INPUT_LEN 	256
 
-static const char *title =
-"******************************************************************\n"
-"**************** get_it, Telesport Cracker v2.1 ******************\n"
-"******************************************************************\n";
+#define TELESPORT_URL	"https://www.telegram.hr/telesport/"
+#define HTTPS_PART 	"https://www.telegram.hr/"
+#define BANNER  "******************************************************************\n"\
+		"**************** get_it, Telesport Cracker v2.1 ******************\n"\
+		"******************************************************************\n"
 
-const char *home = "home.html";
 static int home_fd;
-static const char *telesport = "https://www.telegram.hr/telesport/";
-static char filename[MAX_NUM_TABS][20];
+static char articles[MAX_NUM_TABS][20];
 static int fd[MAX_NUM_TABS] = {0};
 static int pids[MAX_NUM_TABS] = {0};
-static int num_procs = 0;
+static int n_procs = 0;
 static CURL *curl;
 
 void sighandler(int signal)
 {
 	(void) signal;
 
-	printf("\nExiting ...\n");
-
 	curl_easy_cleanup(curl);
 
-	for(int i = 0; i < num_procs; i++) {
+	for(int i = 0; i < n_procs; i++) {
 		kill(pids[i], SIGKILL);
-		close(fd[i]);
-		remove(filename[i]);
-#ifdef DEBUG
-		printf("Deleted: %s\n", filename[i]);
-#endif
+		remove(articles[i]);
 	}
 
 	exit(0);
+}
+
+static long get_file_size(const char *filename)
+{
+	struct stat fs;
+
+	if (stat(filename, &fs))
+		return -errno;
+
+	return fs.st_size;
+}
+
+void print_article_name(char *link)
+{
+	char *tmp = link + strlen(HTTPS_PART) + 1;
+	tmp = strstr(tmp, "/");
+	tmp++;
+	tmp = strstr(tmp, "/");
+	tmp++;
+
+	while(*tmp && *tmp != '/') {
+		if (*tmp == '-') {
+			printf(" ");
+		} else {
+			printf("%c", *tmp);
+		}
+		tmp++;
+	}
+
+	printf("\n");
 }
 
 static void print_menu(struct list_head *list)
@@ -56,7 +79,7 @@ static void print_menu(struct list_head *list)
 	struct list *tmp = list->next;
 	int i = 1;
 
-	printf("%s", title);
+	printf("%s", BANNER);
 	printf("Available articles: \n");
 
 	while(tmp) {
@@ -64,19 +87,19 @@ static void print_menu(struct list_head *list)
 		print_article_name(tmp->link);
 		tmp = tmp->next;
 	}
-	printf("\nFor exit press \'Ctrl+C\'\n");
+	printf("\nFor exit press \'Ctrl+C:\'\n\n");
 }
 
 static size_t write_home(void *ptr, size_t sz, size_t nmemb)
 {
-	int buff_size = sz*nmemb;
+	int buff_size = sz * nmemb;
 	return write(home_fd, ptr, buff_size);
 }
 
 static size_t writefunc(void *ptr, size_t size, size_t nmemb)
 {
-	int buff_size = size*nmemb;
-	return write(fd[num_procs], ptr, buff_size);
+	int buff_size = size * nmemb;
+	return write(fd[n_procs], ptr, buff_size);
 }
 
 int main(int argc, char **argv)
@@ -84,6 +107,9 @@ int main(int argc, char **argv)
 	CURLcode res;
 	char cmd[80] = {0};
 	char *url = NULL;
+	char *home = "home.html";
+	pid_t pid;
+	int size = 0;
 	uint32_t article_num = 0;
 	char input[INPUT_LEN] = {0};
 	int ret = 0;
@@ -98,36 +124,50 @@ int main(int argc, char **argv)
 
 	home_fd = open(home, O_CREAT | O_RDWR | O_APPEND, 0644);
 	if (home_fd == -1) {
-		printf("Could not create file, err = %d\n", errno);
+		printf("Could not create file, err = %d\n", -errno);
 		goto exit;
 	}
 
 	curl = curl_easy_init();
 	if (!curl) {
-		printf("Error in library.");
+		printf("Error in library\n");
 		close(home_fd);
 		remove(home);
 		goto exit;
 	}
 
-	curl_easy_setopt(curl, CURLOPT_URL, telesport);
+	curl_easy_setopt(curl, CURLOPT_URL, TELESPORT_URL);
 	curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, write_home);
 	res = curl_easy_perform(curl);
 	if (res) {
 		printf("Error in library, err = %d ...\n", res);
 		close(home_fd);
 		remove(home);
-		curl_easy_cleanup(curl);
-		exit(-1);
+		goto exit;
 	}
 
-	/* Move to the start of the file after it is written so we can read
-	 * it from the start */
-	lseek(home_fd,0,SEEK_SET);
+	/*
+	 * Move file pointer to the start after it is written so we can read
+	 * it from the start
+	 */
+	lseek(home_fd, 0, SEEK_SET);
 
-	list = parse_home(home_fd);
+	size = get_file_size(home);
+	if (size < 0) {
+		printf("Cannot stat %s, %d", home, size);
+		close(home_fd);
+		remove(home);
+		goto exit;
+	}
+
+	/*
+	 * TODO: move list of articles from the parser to this file. Parser
+	 * doesn't need to hold references to article links.
+	 * It should just parse things ...
+	 */
+	list = parse_home(home_fd, size);
 	if (!list) {
-		printf("Unknown error while parsing ...\n");
+		printf("Parsing error\n");
 		close(home_fd);
 		remove(home);
 		goto exit;
@@ -141,12 +181,13 @@ int main(int argc, char **argv)
 	while(1) {
 		printf("Enter article number: ");
 
-		/*If  a  newline  is  read,  it is stored into the buffer.
-		A terminating null byte ('\0') is stored after the last
-		character in the buffer.
-		*/
+		/*
+		 * If  a  newline  is  read,  it is stored into the buffer.
+		 * A terminating null byte ('\0') is stored after the last
+		 * character in the buffer.
+		 */
 		if (fgets(input, INPUT_LEN - 2, stdin) == NULL) {
-			printf("Error while reading input, err = %d!\n", errno);
+			printf("Error while reading input, err = -%m!\n");
 			goto exit;
 		}
 
@@ -163,46 +204,50 @@ int main(int argc, char **argv)
 			continue;
 		}
 
-		if (num_procs == MAX_NUM_TABS) {
+		if (n_procs == MAX_NUM_TABS) {
 			printf("No more tabs can be open.\n");
 			goto exit;
 		}
 
 		url = list_get(article_num - 1, list);
+		if (!url) {
+			printf("Invalid URL ...\n");
+			continue;
+		}
 
-		sprintf(filename[num_procs], "%d.html", num_procs);
-		fd[num_procs] = open(filename[num_procs],
-					O_CREAT | O_RDWR | O_APPEND,
-					0644);
-		if (fd[num_procs] == -1) {
-			printf("Could not create file, err = %d\n", errno);
+		sprintf(articles[n_procs], "%d.html", n_procs);
+		fd[n_procs] = open(articles[n_procs],
+				   O_CREAT | O_RDWR | O_APPEND, 0644);
+		if (fd[n_procs] == -1) {
+			printf("Could not create file, err = -%m\n");
 			goto exit;
 		}
 
 		curl_easy_setopt(curl, CURLOPT_URL, url);
 		curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, writefunc);
-		res = curl_easy_perform(curl);
 
+		res = curl_easy_perform(curl);
 		if (res) {
 			printf("Invalid URL ...\n");
+			close(fd[n_procs]);
 			continue;
 		}
 
-		pid_t pid = fork();
+		/*
+		 * Close when we're done with writing ...
+		 */
+		close(fd[n_procs]);
+
+		pid = fork();
 		switch(pid) {
 			case -1:   // fork failed
-				printf("Internal error ...\n");
-#ifdef DEBUG
-				printf("fork() failed\n");
-#endif
+				printf("fork() failed, -%m\n");
 				break;
 
 			case 0:    // child process
 				memset(cmd, 0, 80);
-				/* sprintf(cmd, "firefox %s > /dev/null 2>&1", */
-				/* 		filename[num_procs]); */
 				sprintf(cmd, "xdg-open %s > /dev/null 2>&1",
-						filename[num_procs]);
+						articles[n_procs]);
 				system(cmd);
 				exit(0);
 				break;
@@ -211,11 +256,11 @@ int main(int argc, char **argv)
 #ifdef DEBUG
 				printf("child PID: %d\n", pid);
 #endif
-				pids[num_procs++] = pid;
+				pids[n_procs++] = pid;
 				break;
 		}
 
-		if (num_procs == MAX_NUM_TABS) {
+		if (n_procs == MAX_NUM_TABS) {
 			printf("Max number of open tabs reached.\n"
 				"No more tabs can be open.\n");
 		}
@@ -225,12 +270,11 @@ exit:
 	printf("Exiting ...\n");
 
 	curl_easy_cleanup(curl);
-	for(int i = 0; i < num_procs; i++) {
+	for(int i = 0; i < n_procs; i++) {
 		kill(pids[i], SIGKILL);
-		close(fd[i]);
-		remove(filename[i]);
+		remove(articles[i]);
 #ifdef DEBUG
-		printf("%s\n", filename[i]);
+		printf("Deleted %s\n", articles[i]);
 #endif
 	}
 
@@ -239,4 +283,3 @@ exit:
 
 	return 0;
 }
-

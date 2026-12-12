@@ -4,8 +4,12 @@
 #include <sys/stat.h>
 #include <errno.h>
 #include <string.h>
+
 #include "parser.h"
 #include "list.h"
+
+#define HTTPS_PART	"https://www.telegram.hr"
+#define PATTERN		"href=\"/telesport/"
 
 static const char *blacklist[] = {
 				"https://www.telegram.hr/telesport/",
@@ -14,46 +18,14 @@ static const char *blacklist[] = {
 				"https://www.telegram.hr/telesport/analize/",
 				"https://www.telegram.hr/telesport/kolumne/",
 				NULL
-};
-static const char *httpspart = "https://www.telegram.hr";
-static const char *pattern = "href=\"/telesport/";
-extern const char *home;
+				};
 
-struct list_head lista = LIST_INIT;
-
-void print_article_name(char *link)
-{
-	char *tmp = link + strlen(httpspart) + 1;
-	tmp = strstr(tmp, "/");
-	tmp++;
-	tmp = strstr(tmp, "/");
-	tmp++;
-
-	while(*tmp && *tmp != '/') {
-		if (*tmp == '-') {
-			printf(" ");
-		} else {
-			printf("%c", *tmp);
-		}
-		tmp++;
-	}
-
-	printf("\n");
-}
-
-static long get_file_size(const char *filename) {
-	struct stat fs;
-
-	if (stat(filename, &fs) < 0) {
-		return -1;
-	}
-
-	return fs.st_size;
-}
+struct list_head article_links = LIST_INIT;
 
 static int link_blacklisted(char *link)
 {
 	int i = 0;
+
 	while(blacklist[i] != NULL)
 		if (strcmp(link, blacklist[i++]) == 0)
 			return 1;
@@ -63,34 +35,33 @@ static int link_blacklisted(char *link)
 static int add_link(char *matching)
 {
 	char *start = matching + strlen("href=\"");
-#ifdef DEBUG
-	printf("Test: ");
-	for(int i = 0; i < 5; i++)
-		printf("%c", *(start + i));
-	printf("\n");
-#endif
 	char *end = strstr(start, "\"");
-#ifdef DEBUG
-	printf("End: %c\n", *end);
-#endif
-	int alloc_size = strlen(httpspart) + end - start + 1;
-	char *link = malloc(alloc_size);
+	int sz = strlen(HTTPS_PART) + end - start + 1;
+	int ret = 0;
+	char *link = NULL;
+
+	link = malloc(sz);
 	if (!link) {
-		printf("Malloc failed ...");
-		return -1;
+		printf("Malloc failed, %m\n");
+		return -errno;
 	}
 
-	memset(link, 0, alloc_size);
+	memset(link, 0, sz);
 
-	strcpy(link, httpspart);
-	strncpy(link + strlen(httpspart), start, end - start);
+	strcpy(link, HTTPS_PART);
+	strncpy(link + strlen(HTTPS_PART), start, end - start);
 
-	if (list_contains(&lista, link) == 1 || link_blacklisted(link)) {
+	if (list_contains(&article_links, link) || link_blacklisted(link)) {
 		free(link);
 		return 0;
 	}
 
-	list_add(&lista, link);
+	ret = list_add(&article_links, link);
+	if (ret) {
+		printf("list_add failed, %d\n", ret);
+		free(link);
+		return ret;
+	}
 #ifdef DEBUG
 	printf("Complete link: %s \n", link);
 #endif
@@ -103,7 +74,7 @@ static int fill_list(char *content)
 	char *matching = NULL;
 
 	while(1) {
-		matching = strstr(tmp, pattern);
+		matching = strstr(tmp, PATTERN);
 		if (!matching)
 			return 0;
 
@@ -114,28 +85,24 @@ static int fill_list(char *content)
 	return 0;
 }
 
-struct list_head *parse_home(int fd) {
+struct list_head *parse_home(int fd, long size) {
 #ifdef DEBUG
-	printf("Pattern: %s", pattern);
+	printf("Pattern: %s", PATTERN);
 #endif
 	int ret = 0;
+	char *content = NULL;
 
-	long home_size = get_file_size(home);
-	if (home_size == -1) {
-		printf("Couldn't get home size ...");
-		return NULL;
-	}
-
-	char *content = malloc(home_size);
+	content = malloc(size);
 	if (!content) {
-		printf("Couldn't allocate memory ...");
+		printf("Couldn't allocate memory, -%m\n");
 		return NULL;
 	}
 
-	ret = read(fd, content, home_size);
+	ret = read(fd, content, size);
 	if (ret == -1) {
-		printf("Error during file reading. Home size = %ld, ret = %d",
-			home_size, ret);
+		printf("Error during file reading. Home size = %ld, ret = -%m",
+			size);
+		free(content);
 		return NULL;
 	}
 #ifdef DEBUG
@@ -144,6 +111,7 @@ struct list_head *parse_home(int fd) {
 #endif
 
 	ret = fill_list(content);
-	return &lista;
-}
 
+	free(content);
+	return &article_links;
+}

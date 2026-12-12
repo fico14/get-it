@@ -1,6 +1,7 @@
 #include <stdlib.h>
 #include <stdio.h>
 #include <string.h>
+#include <errno.h>
 
 #include "list.h"
 
@@ -17,22 +18,23 @@ int list_contains(struct list_head *lista, char *link)
 	return 0;
 }
 
-int list_add(struct list_head *lista, char *link)
+int list_add(struct list_head *list, char *link)
 {
-	if (!link || !lista) {
-		return -1;
-	}
+	struct list *tmp = NULL;
 
-	struct list *tmp = malloc(sizeof(struct list));
-	if (!tmp) {
-		printf("Malloc failed ...\n");
+	if (!link || !list)
 		return -1;
+
+	tmp = malloc(sizeof(struct list));
+	if (!tmp) {
+		printf("Malloc failed, %m\n");
+		return -errno;
 	}
 
 	tmp->link = link;
-	tmp->next = lista->next;
-	lista->next = tmp;
-	lista->count++;
+	tmp->next = list->next;
+	list->next = tmp;
+	list->count++;
 
 	return 0;
 }

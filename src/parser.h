@@ -3,8 +3,7 @@
 
 #include "list.h"
 
-struct list_head *parse_home(int fd);
-void print_article_name(char *link);
+struct list_head *parse_home(int fd, long size);
 
 #endif
 
